@@ -1,6 +1,6 @@
 # 疯狂水世界 · 航行控制台
 
-![Node.js 20.11+](https://img.shields.io/badge/Node.js-20.11%2B-417E38) ![Windows](https://img.shields.io/badge/Windows-本地控制台-0078D4) [![ISC License](https://img.shields.io/badge/license-ISC-blue)](LICENSE)
+![Node.js 22.11+](https://img.shields.io/badge/Node.js-20.11%2B-417E38) ![Windows](https://img.shields.io/badge/Windows-本地控制台-0078D4) [![ISC License](https://img.shields.io/badge/license-ISC-blue)](LICENSE)
 
 在本机管理《疯狂水世界》账号，直连游戏 WebSocket，安排领奖、基地经营、英雄养成和舰队任务。每个账号独立保存开关、详细配置和用量记录，运行日志会说明实际完成的操作、收益及跳过原因。
 
