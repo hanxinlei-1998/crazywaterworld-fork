@@ -8,7 +8,7 @@
 
 ## 快速开始
 
-需要 Windows 和 Node.js 20.11 或更高版本。默认流程从电脑版微信的游戏缓存读取协议和配置，请先在微信里打开一次《疯狂水世界》。添加抖音账号还需要在同一台电脑上登录电脑版抖音。
+需要 Windows 和 Node.js 22.11 或更高版本。默认流程从电脑版微信的游戏缓存读取协议和配置，请先在微信里打开一次《疯狂水世界》。添加抖音账号还需要在同一台电脑上登录电脑版抖音。
 
 ```powershell
 git clone https://github.com/xutongxue233/crazywaterworld.git
