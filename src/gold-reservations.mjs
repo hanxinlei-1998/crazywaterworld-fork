@@ -5,6 +5,11 @@ import { uidText } from './hero-equipment.mjs';
 // Keep this barrier by role/world (not connection) until a later gold read has
 // accounted for that write. Only an attributed server refusal cancels it.
 const pending = new Map();
+// 与材料扣款相同的宽限与兜底：金币收入（挂机、订单奖励等）会让余额长期高于扣款
+// 后的预期值，纯「余额 <= 预期值」的判定可能永远不成立；快照与扣款前不同即可视为
+// 服务器已处理，超时无变化则按请求丢失作废。
+const GOLD_GRACE_MS = 15 * 1000;
+const GOLD_EXPIRE_MS = 10 * 60 * 1000;
 
 export function goldAccountKey(player) {
   const uid = uidText(player?.playerId);
@@ -23,7 +28,10 @@ export function reconcileGold(player, value) {
   const key = goldAccountKey(player);
   const balance = balanceNumber(value);
   const saved = pending.get(key);
-  if (saved && balance <= saved.expectedAfter) pending.delete(key);
+  if (saved) {
+    const age = Date.now() - saved.createdAt;
+    if (balance <= saved.expectedAfter || (age > GOLD_GRACE_MS && balance !== saved.before) || age > GOLD_EXPIRE_MS) pending.delete(key);
+  }
   return !pending.has(key);
 }
 
@@ -34,7 +42,7 @@ export function reserveGold(player, value, cost, request) {
     throw new Error('无法确认本次金币消耗');
   }
   if (!reconcileGold(player, balance)) throw new Error('上次操作的金币扣款尚未同步，等待余额更新');
-  const ticket = { key, request, expectedAfter: balance - cost };
+  const ticket = { key, request, expectedAfter: balance - cost, before: balance, createdAt: Date.now() };
   pending.set(key, ticket);
   return ticket;
 }

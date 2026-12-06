@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { EventEmitter } from 'node:events';
+import ws from 'ws';
 import { createCodec } from './codec.mjs';
+
+// 全局 WebSocket 自 Node 22 起才默认内置；支持范围内的低版本 Node 回退到 ws 包。
+const WebSocket = globalThis.WebSocket ?? ws;
 
 export const MAX_SEQ = 2147483647;
 const HALF_SEQ = (MAX_SEQ - 1) / 2;

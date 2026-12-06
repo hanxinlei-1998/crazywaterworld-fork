@@ -123,7 +123,7 @@ Response: {"status":-100,"error":1004,"errorMsg":"亲,动态验证码错误哦 .
 }
 ```
 
-工具取第一个账号的 `multiAccountToken`，再提交 420007：
+工具先列出全部账号供选择（多账号时），再用选中账号的 `multiAccountToken` 提交 420007：
 
 ```text
 POST http://loginsdk.ewan.cn/login
@@ -179,16 +179,16 @@ protocol=420007&phone=<手机号>&multiAccountToken=<临时令牌>
 
 ## 工具实现
 
-- `src/phone-login.mjs`：AES 加解密、设备档案、ewan 账号密码/短信验证码登录、游戏业务登录、凭证构造。
-- CLI：`node src/app.mjs accounts login-phone`，支持 `--password`、`--code`、`--probe`、`--save`、`--connect`。
-- 控制台：**账号 → 手机号登录**，支持账号密码和短信验证码；先“登录并预览”，显示 openId、游戏 uid 和是否匹配已有账号，确认后保存。
+- `src/phone-login.mjs`：AES 加解密、设备档案、ewan 账号密码/短信验证码登录、游戏业务登录、凭证构造。短信登录拆为 `listSmsAccounts`（420012 校验并列出账号）和 `completeSmsLogin`（420007 用选中账号的 `multiAccountToken` 完成登录），`loginWithSms(phone, code, { pick })` 为二者的组合，`pick` 支持序号（从 1 起）或账号名，默认取第一个。
+- CLI：`node src/app.mjs accounts login-phone`，支持 `--password`、`--code`、`--account <序号或账号名>`、`--probe`、`--save`、`--connect`。验证码登录遇到多个账号时打印编号列表，交互输入序号选择（回车默认 1），非交互环境必须加 `--account`。
+- 控制台：**账号 → 手机号登录**，支持账号密码和短信验证码；验证码登录发现多个账号时先列出账号（序号、账号名、userId），点选后再完成登录，选择列表在服务端内存暂存 10 分钟。之后先“登录并预览”，显示 openId、游戏 uid 和是否匹配已有账号，确认后保存。
 - 密码和验证码不落盘；待保存凭证只在内存保留 10 分钟。
 - 发送验证码需要用户确认，同一手机号 60 秒内只发送一次。
 
 ## 限制与验证
 
 1. **设备档案必须匹配 APP 安装。** 真实账号已用 APP 的设备档案登录成功；换成随机设备会返回 1068。工具默认读取 `data/ewan-device.json`，APP 重装或换设备后要重新导入。
-2. **手机号关联多个账号时只取第一个。** 420012 可能返回多个 `userAccount`；工具目前直接用第一个账号的 `multiAccountToken` 完成 420007。如果进入的不是目标角色，请改用账号密码登录或在官方 APP 里选择账号。
+2. **手机号关联多个账号时需要选择。** 420012 可能返回多个 `userAccount`；工具会列出全部账号让用户选（控制台点选、CLI 序号或账号名），默认第一个。`multiAccountToken` 与验证码在服务端内存暂存 10 分钟，选错或过期后重新校验即可。
 3. **账号密码是明文进入 AES 的。** 工具不会保存密码，但流量和进程内存中能看到明文；只在本人设备上使用。
 4. **小程序角色和 APP 角色可能不互通。** 社区绑定手机号只解决登录身份；如果角色没有迁移到 APP 服，登录后会是另一个角色。保存前核对 openId。
 5. **登录会顶号。** 连接游戏可能让当前客户端掉线；`--connect` 需要显式加 `--yes`。

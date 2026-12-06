@@ -7,6 +7,11 @@ const now = client => Math.floor((Date.now() + (client.serverClockOffsetMs || 0)
 // action can precede the inventory update, so readers must not reuse that old
 // balance, even on a later loop or a replacement connection.
 const materialSpends = new Map();
+// 扣款确认的宽限与兜底：已发送的扣款通常数秒内入账。若后续快照与扣款前不同，
+// 说明服务器状态已推进（常伴随产出入库使余额高于预期），可视为已处理并解除占用；
+// 长时间无任何变化则按请求丢失作废，避免完成订单、博物馆探险、货轮装货等功能永久停摆。
+const SPEND_SNAPSHOT_GRACE_MS = 15 * 1000;
+const SPEND_PENDING_EXPIRE_MS = 10 * 60 * 1000;
 
 function idText(value) {
   if (value && Number.isInteger(value.low) && Number.isInteger(value.high)) {
@@ -40,17 +45,21 @@ function accountKey(player) {
 
 export function beginOrderMaterialSpend(player, costs, label) {
   const account = accountKey(player);
-  if (materialSpends.has(account)) throw new Error('上次加工品扣款尚未确认，请等待库存同步');
+  const saved = materialSpends.get(account);
+  if (saved) {
+    if (Date.now() - saved.createdAt < SPEND_PENDING_EXPIRE_MS) throw new Error('上次加工品扣款尚未确认，请等待库存同步');
+    materialSpends.delete(account);
+  }
   const remaining = new Map();
   for (const row of list(costs, '加工品消费清单')) {
     if (typeof row?.id !== 'string' || !row.id || remaining.has(row.id)) throw new Error('加工品消费材料编号异常');
     const have = amount(row.have, '消费前材料库存');
     const need = amount(row.need, '加工品消费数量', true);
     if (need > have) throw new Error('加工品消费超过已核对库存');
-    remaining.set(row.id, have - need);
+    remaining.set(row.id, { before: have, after: have - need });
   }
   if (!remaining.size) throw new Error('加工品消费清单为空');
-  const handle = { account, remaining, label };
+  const handle = { account, remaining, label, createdAt: Date.now() };
   materialSpends.set(account, handle);
   return handle;
 }
@@ -65,10 +74,14 @@ export function confirmOrderMaterialSpends(player, stock) {
   const account = accountKey(player);
   const saved = materialSpends.get(account);
   if (!saved) return;
-  for (const [id, after] of saved.remaining) {
-    if ((stock.get(id) ?? 0) <= after) saved.remaining.delete(id);
+  const age = Date.now() - saved.createdAt;
+  for (const [id, row] of saved.remaining) {
+    const observed = stock.get(id) ?? 0;
+    // 余额已扣到预期值以下，或快照与扣款前不同（且已过宽限，排除发送在途的窗口），
+    // 均可确认服务器已处理本次扣款；后续动作会以新快照重新核对，不会重复扣款。
+    if (observed <= row.after || (age > SPEND_SNAPSHOT_GRACE_MS && observed !== row.before)) saved.remaining.delete(id);
   }
-  if (!saved.remaining.size) { materialSpends.delete(account); return; }
+  if (!saved.remaining.size || age > SPEND_PENDING_EXPIRE_MS) { materialSpends.delete(account); return; }
   throw Object.assign(new Error((saved.label || '上次操作') + '的材料扣款尚未确认，等待库存同步后再使用加工品'), { code: 'ORDER_MATERIAL_SPEND_PENDING' });
 }
 

@@ -1,4 +1,8 @@
 // 手动开启的单次互助，不接入常驻挂机；赠送额度和未知请求记录跨重启保留。
+// 每个账号最后一次开启互助时使用的选项（赠送目标、盟友范围、求助材料等）也
+// 按账号写入 data/guild-mutual.json，重启后自动回填，无需每次重新设置。
+import fs from 'node:fs';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { exactAutomationId, automationWireId } from './automation-policy.mjs';
@@ -24,6 +28,39 @@ export function mutualOptions(input = {}) {
   if (target > 0 && mode === 'selected' && !memberIds.length) throw new Error('指定盟友模式至少选择一位盟友');
   if (typeof askEnabled !== 'boolean' || !Number.isSafeInteger(askTarget) || askTarget < 0 || askTarget > 20 || typeof askItemId !== 'string' || askItemId.length > 120 || (askEnabled && !askItemId)) throw new Error('请选择求助材料，并填写0–20之间的今日求助目标');
   return { target, mode, memberIds: mode === 'selected' ? [...memberIds] : [], askEnabled, askTarget, askItemId };
+}
+
+// ---- 按账号持久化最后一次开启互助时使用的选项 ----
+const dataDirectory = () => process.env.CW_DATA_DIR ? path.resolve(process.env.CW_DATA_DIR) : path.resolve(import.meta.dirname, '../data');
+const mutualOptionsFile = () => path.join(dataDirectory(), 'guild-mutual.json');
+const validAccountKey = accountId => typeof accountId === 'string' && accountId && accountId.length <= 200
+  && !['__proto__', 'prototype', 'constructor'].includes(accountId) ? accountId : null;
+
+export function loadMutualOptions(accountId) {
+  const key = validAccountKey(accountId);
+  if (!key) return null;
+  let store;
+  try { store = JSON.parse(fs.readFileSync(mutualOptionsFile(), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw new Error('无法读取联盟互助缓存，请检查 data/guild-mutual.json'); return null; }
+  if (store?.version !== 1 || typeof store.accounts !== 'object' || store.accounts === null) return null;
+  const entry = Object.hasOwn(store.accounts, key) ? store.accounts[key] : null;
+  if (!entry || typeof entry !== 'object') return null;
+  try { return mutualOptions(entry.options); }
+  catch { return null; } // 缓存内容无效（如赛季材料变化）时回退默认，不阻塞开启互助
+}
+
+export function saveMutualOptions(accountId, options) {
+  const key = validAccountKey(accountId);
+  if (!key) return;
+  let store = null;
+  try { store = JSON.parse(fs.readFileSync(mutualOptionsFile(), 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw new Error('无法读取联盟互助缓存，请检查 data/guild-mutual.json'); }
+  if (store?.version !== 1 || typeof store.accounts !== 'object' || store.accounts === null) store = { version: 1, accounts: {} };
+  store.accounts = { ...store.accounts, [key]: { savedAt: new Date().toISOString(), options: mutualOptions(options) } };
+  fs.mkdirSync(dataDirectory(), { recursive: true });
+  const temporary = `${mutualOptionsFile()}.${process.pid}-${Date.now()}.tmp`;
+  try { fs.writeFileSync(temporary, JSON.stringify(store, null, 2) + '\n', 'utf8'); fs.renameSync(temporary, mutualOptionsFile()); }
+  finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
 }
 
 function helpMaterials(config,player) {
@@ -202,14 +239,17 @@ export async function runGuildMutual(context, options, {signal,wait=sleep,onStep
   }
 }
 
-export function createGuildMutualTask() {
-  let controller=null,state={running:false,stopping:false,sent:0,received:0,published:0,reason:'尚未开启',options:mutualOptions()};
+export function createGuildMutualTask(accountId = null) {
+  let controller=null,state={running:false,stopping:false,sent:0,received:0,published:0,reason:'尚未开启',options:loadMutualOptions(accountId) ?? mutualOptions()};
   const view=()=>({...state,options:{...state.options,memberIds:[...state.options.memberIds]}});
   return {
     view,
     start(input,open,report){
       if(controller)throw new Error('当前账号已有互助任务，请先停止或等待完成');
-      const options=mutualOptions(input);controller=new AbortController();const {signal}=controller;
+      const options=mutualOptions(input);
+      // 开启时即按账号保存选项：即使本轮中断，重启后也按上次设置回填。
+      saveMutualOptions(accountId, options);
+      controller=new AbortController();const {signal}=controller;
       state={running:true,stopping:false,sent:0,received:0,published:0,reason:'正在核对盟友、求助和库存',options};
       let last='';const update=next=>{Object.assign(state,next);const signature=JSON.stringify([state.running,state.reason,state.sent,state.received,state.published,state.pending]);if(signature!==last){last=signature;report?.(view());}};
       (async()=>{try{const context=await open();signal.throwIfAborted();update(await runGuildMutual(context,options,{signal,onStep:update,wait:context.wait??sleep}));}

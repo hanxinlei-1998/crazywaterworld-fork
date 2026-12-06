@@ -117,6 +117,8 @@ export function createConsole({ host = '127.0.0.1', port = 17321 }) {
   // 手机号登录分两步：先认证并换游戏凭证，用户核对 openId 后再保存。
   // 密码只用于当次请求；待保存凭证和待选账号只放在内存，十分钟后清理。
   const pendingPhoneLogins = new Map();
+  // 短信验证码校验后手机号关联多个账号时，账号列表和验证码暂存于此，等用户选择。
+  const pendingSmsAccounts = new Map();
   const smsSendAt = new Map();
   let phoneLoginBusy = false;
   const PHONE_PENDING_MS = 10 * 60 * 1000;
@@ -127,6 +129,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321 }) {
   function prunePhonePending() {
     const cutoff = Date.now() - PHONE_PENDING_MS;
     for (const [id, entry] of pendingPhoneLogins) if (entry.createdAt < cutoff) pendingPhoneLogins.delete(id);
+    for (const [id, entry] of pendingSmsAccounts) if (entry.createdAt < cutoff) pendingSmsAccounts.delete(id);
   }
   let logId = 0;
 
@@ -187,7 +190,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321 }) {
       pirateAdvance: createPirateAdvanceTask(),
       stages: createStageTask(),
       trials: new Map(),
-      mutualAid: createGuildMutualTask(),
+      mutualAid: createGuildMutualTask(id),
       busy: null,
       overviewRead: null,
       claiming: null,
@@ -1144,15 +1147,52 @@ export function createConsole({ host = '127.0.0.1', port = 17321 }) {
         phoneLoginBusy = true;
         try {
           prunePhonePending();
-          const phone = String(payload.phone ?? '').trim();
-          const password = String(payload.password ?? '');
-          const code = String(payload.code ?? '').trim();
-          if (!phone) throw new Error('请输入手机号或账号');
-          if (!password && !code) throw new Error('请输入密码或短信验证码');
-          const client = createPhoneLogin();
-          const result = password
-            ? await client.loginWithPassword(phone, password)
-            : await client.loginWithSms(phone, code);
+          let client;
+          let phone;
+          let result;
+          if (payload.smsId) {
+            // 第二步：验证码校验发现多个账号，这里带 smsId + accountIndex 完成选中的账号。
+            const pending = pendingSmsAccounts.get(String(payload.smsId));
+            if (!pending) throw new Error('账号选择已过期，请重新校验验证码');
+            const pick = payload.accountIndex;
+            if (!Array.isArray(pending.accounts) || Number(pick) < 1 || Number(pick) > pending.accounts.length) {
+              throw new Error(`账号序号超出范围（共 ${pending.accounts?.length ?? 0} 个账号）`);
+            }
+            client = pending.client;
+            phone = pending.phone;
+            result = await client.completeSmsLogin(phone, pending.code, pending.accounts, Number(pick));
+            pendingSmsAccounts.delete(String(payload.smsId));
+          } else {
+            phone = String(payload.phone ?? '').trim();
+            const password = String(payload.password ?? '');
+            const code = String(payload.code ?? '').trim();
+            if (!phone) throw new Error('请输入手机号或账号');
+            if (!password && !code) throw new Error('请输入密码或短信验证码');
+            client = createPhoneLogin();
+            if (password) {
+              result = await client.loginWithPassword(phone, password);
+            } else {
+              const accounts = await client.listSmsAccounts(phone, code);
+              if (accounts.length > 1) {
+                // 多账号先不登录，把账号列表交给用户选；验证码与令牌暂存十分钟。
+                const smsId = randomUUID();
+                pendingSmsAccounts.set(smsId, { client, phone, code, accounts, createdAt: Date.now() });
+                json({
+                  ok: true,
+                  needsSelection: true,
+                  smsId,
+                  count: accounts.length,
+                  accounts: accounts.map((item, index) => ({
+                    index: index + 1,
+                    userName: String(item?.userName ?? ''),
+                    userId: item?.userId ?? null,
+                  })),
+                });
+                return;
+              }
+              result = await client.completeSmsLogin(phone, code, accounts, 1);
+            }
+          }
           const game = await client.gameLogin(result);
           const credential = client.credential(game, { account: phone });
           const openId = credential.login.eworldParams.openId;
@@ -1211,6 +1251,7 @@ export function createConsole({ host = '127.0.0.1', port = 17321 }) {
       if (route === 'POST /api/accounts/phone-login/cancel') {
         const payload = jsonBody();
         if (payload.id) pendingPhoneLogins.delete(String(payload.id));
+        if (payload.smsId) pendingSmsAccounts.delete(String(payload.smsId));
         json({ ok: true });
         return;
       }

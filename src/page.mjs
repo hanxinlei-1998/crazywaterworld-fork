@@ -1673,6 +1673,31 @@ function renderPhonePending(data) {
   if (!data.matched) box.appendChild(el('div', 'dim', '如果这个 openId 不是你要的区服角色，先不要保存；检查手机号绑定或换用另一个 uid 再试。'));
   $('phone-save').disabled = false;
 }
+function renderPhoneSelection(data) {
+  const box = clear($('phone-result'));
+  phonePending = null;
+  $('phone-save').disabled = true;
+  box.appendChild(el('div', 'dim', '这个手机号关联了 ' + (data.count || data.accounts.length) + ' 个账号，选择要登录的一个：'));
+  const list = el('div', 'bar');
+  for (const item of data.accounts) {
+    const label = item.index + '. ' + (item.userName || '未命名账号') + (item.userId ? '（userId=' + item.userId + '）' : '');
+    const button = smallButton(label);
+    button.onclick = () => {
+      phoneHint('正在用选中的账号登录…');
+      phoneLogin({ smsId: data.smsId, accountIndex: item.index });
+    };
+    list.appendChild(button);
+  }
+  box.appendChild(list);
+  const cancel = smallButton('取消选择');
+  cancel.onclick = () => {
+    call('/api/accounts/phone-login/cancel', { method: 'POST', body: JSON.stringify({ smsId: data.smsId }) }).catch(() => {});
+    clear($('phone-result'));
+    phoneHint('');
+  };
+  box.appendChild(cancel);
+  box.appendChild(el('div', 'dim', '列表十分钟内有效；过期后重新获取验证码。'));
+}
 async function phoneLogin(payload) {
   $('phone-login').disabled = true;
   $('phone-save').disabled = true;
@@ -1680,6 +1705,10 @@ async function phoneLogin(payload) {
   try {
     const data = await call('/api/accounts/phone-login', { method: 'POST', body: JSON.stringify({ confirm: true, ...payload }) });
     phoneHint('');
+    if (data.needsSelection) {
+      renderPhoneSelection(data);
+      return;
+    }
     renderPhonePending(data);
     $('phone-password').value = '';
     $('phone-code').value = '';

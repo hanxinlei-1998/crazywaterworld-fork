@@ -308,13 +308,12 @@ export function createPhoneLogin({
     return payload;
   }
 
-  async function loginWithSms(phone, code) {
+  // 420012 只校验验证码并返回手机号关联的账号列表，不是最终登录。
+  async function listSmsAccounts(phone, code) {
     const number = String(phone ?? '').trim();
     const vcode = String(code ?? '').trim();
     if (!/^1[3-9]\d{9}$/.test(number)) throw new PhoneLoginError('手机号格式不正确');
     if (!/^\d{4,8}$/.test(vcode)) throw new PhoneLoginError('请输入短信验证码');
-
-    // 420012 只校验验证码并返回手机号关联的账号列表，不是最终登录。
     const checked = await request(PHONE_LOGIN.loginUrl, {
       ...baseFields(),
       protocol: '420012',
@@ -325,11 +324,39 @@ export function createPhoneLogin({
     });
     const accounts = Array.isArray(checked?.userAccount) ? checked.userAccount : [];
     if (!accounts.length) throw new PhoneLoginError('验证码校验成功，但这个手机号没有关联账号');
-    const selected = accounts[0];
-    const multiAccountToken = selected?.multiAccountToken;
-    if (!multiAccountToken) throw new PhoneLoginError('验证码校验成功，但没有返回 multiAccountToken');
+    return accounts;
+  }
 
-    // 420007 用 multiAccountToken 完成最终登录。
+  // pick 为空取第一个；数字（或纯数字字符串）按 1 起始的序号选；其他字符串按 userName 匹配。
+  function pickAccount(accounts, pick) {
+    if (pick === null || pick === undefined || pick === '') return accounts[0];
+    const text = String(pick).trim();
+    if (typeof pick === 'number' || /^\d+$/.test(text)) {
+      const index = Number(pick);
+      if (!Number.isInteger(index) || index < 1 || index > accounts.length) {
+        throw new PhoneLoginError(`账号序号超出范围：${pick}（共 ${accounts.length} 个账号，序号 1-${accounts.length}）`);
+      }
+      return accounts[index - 1];
+    }
+    const found = accounts.find((item) => String(item?.userName ?? '') === text);
+    if (!found) {
+      const names = accounts.map((item) => item?.userName).filter(Boolean).join('、');
+      throw new PhoneLoginError(`没有找到账号 ${text}（可选：${names || '无'}）`);
+    }
+    return found;
+  }
+
+  // 420007 用选中账号的 multiAccountToken 完成最终登录。
+  async function completeSmsLogin(phone, code, accounts, pick = null) {
+    const number = String(phone ?? '').trim();
+    const vcode = String(code ?? '').trim();
+    if (!/^1[3-9]\d{9}$/.test(number)) throw new PhoneLoginError('手机号格式不正确');
+    if (!/^\d{4,8}$/.test(vcode)) throw new PhoneLoginError('请输入短信验证码');
+    if (!Array.isArray(accounts) || !accounts.length) throw new PhoneLoginError('账号列表为空，请重新校验验证码');
+    const selected = pickAccount(accounts, pick);
+    const multiAccountToken = selected?.multiAccountToken;
+    if (!multiAccountToken) throw new PhoneLoginError('选中账号没有返回 multiAccountToken，请重新校验验证码');
+
     const payload = await request(PHONE_LOGIN.loginUrl, {
       ...baseFields(),
       protocol: '420007',
@@ -349,6 +376,15 @@ export function createPhoneLogin({
       ewan,
       direct: Boolean(ewan.openId && ewan.token && ewan.sign && ewan.timestamp),
     };
+  }
+
+  async function loginWithSms(phone, code, { pick = null } = {}) {
+    const number = String(phone ?? '').trim();
+    const vcode = String(code ?? '').trim();
+    if (!/^1[3-9]\d{9}$/.test(number)) throw new PhoneLoginError('手机号格式不正确');
+    if (!/^\d{4,8}$/.test(vcode)) throw new PhoneLoginError('请输入短信验证码');
+    const accounts = await listSmsAccounts(number, vcode);
+    return completeSmsLogin(number, vcode, accounts, pick);
   }
 
   function candidateUids(result) {
@@ -548,6 +584,8 @@ export function createPhoneLogin({
     device,
     loginWithPassword,
     loginWithSms,
+    listSmsAccounts,
+    completeSmsLogin,
     requestSmsCode,
     candidateUids,
     gameLogin,

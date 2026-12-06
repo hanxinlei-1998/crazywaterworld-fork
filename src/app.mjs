@@ -656,6 +656,14 @@ function readSecret(prompt) {
   });
 }
 
+// 交互式读取普通输入（可见回显），用于选择账号等非敏感操作。
+function readLine(prompt) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(prompt, (answer) => { rl.close(); resolve(answer); });
+  });
+}
+
 function maskedPhone(value) {
   const text = String(value ?? '');
   if (/^1\d{10}$/.test(text)) return `${text.slice(0, 3)}****${text.slice(-4)}`;
@@ -677,6 +685,7 @@ async function accountsCli(args) {
         phone: { type: 'string' },
         password: { type: 'string' },
         code: { type: 'string' },
+        account: { type: 'string' },
         label: { type: 'string' },
         probe: { type: 'boolean' },
         save: { type: 'boolean' },
@@ -687,7 +696,8 @@ async function accountsCli(args) {
     });
     if (values.help) {
       console.log(`node src/app.mjs accounts login-phone --phone <手机号或账号> [--password 密码 | --code 短信验证码]
-  可选: --label 备注  --probe  --save  --yes  --connect
+  可选: --account <序号或账号名>  --label 备注  --probe  --save  --yes  --connect
+短信验证码登录时手机号关联多个账号会列出列表：加 --account 指定，或交互输入序号（回车默认 1）。
 默认只打印结果，不加 --save 不写入；新 openId 需要 --yes 才写入。也可用 CW_PHONE / CW_PHONE_PASSWORD / CW_PHONE_CODE。`);
       return;
     }
@@ -700,9 +710,26 @@ async function accountsCli(args) {
     if (!password && !code) throw new Error('密码和短信验证码至少填一个');
 
     const client = createPhoneLogin();
-    const result = password
-      ? await client.loginWithPassword(phone, password)
-      : await client.loginWithSms(phone, code);
+    let result;
+    if (password) {
+      result = await client.loginWithPassword(phone, password);
+    } else {
+      const accounts = await client.listSmsAccounts(phone, code);
+      let pick = values.account ?? null;
+      if (accounts.length > 1 && !pick) {
+        console.log('这个手机号关联了多个账号：');
+        for (const [index, item] of accounts.entries()) {
+          const name = item?.userName ?? '未命名账号';
+          console.log(`  ${index + 1}. ${name}${item?.userId ? `  userId=${item.userId}` : ''}`);
+        }
+        if (process.stdin.isTTY) {
+          pick = (await readLine(`选择要登录的账号序号 [回车默认 1]: `)).trim() || '1';
+        } else {
+          throw new Error('这个手机号关联多个账号；加 --account <序号或账号名> 指定一个');
+        }
+      }
+      result = await client.completeSmsLogin(phone, code, accounts, pick);
+    }
 
     if (values.probe) {
       const keys = Object.keys(result.session ?? {}).sort();
@@ -717,6 +744,10 @@ async function accountsCli(args) {
     const credential = client.credential(game, { account: phone });
     const params = credential.login.eworldParams;
     console.log('益世界账号登录成功');
+    if (result.accounts?.length > 1 && result.selectedAccount) {
+      const index = result.accounts.indexOf(result.selectedAccount) + 1;
+      console.log(`选中账号 ${index}/${result.accounts.length}: ${result.selectedAccount.userName ?? '未命名账号'}`);
+    }
     if (result.ewan?.userName) console.log(`账号: ${result.ewan.userName}  手机: ${maskedPhone(phone)}`);
     console.log(`游戏 uid=${game.uid}`);
     console.log(`openId=${params.openId}  token=${client.mask(params.token)}  sign=${client.mask(params.sign)}`);

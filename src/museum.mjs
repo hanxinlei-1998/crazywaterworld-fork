@@ -6,6 +6,10 @@ import { readOrderReservedStock, beginOrderMaterialSpend, cancelOrderMaterialSpe
 
 const accounts = new Map();
 const keys = ['museumCollect', 'museumExplore'];
+// 与 order-reservations 相同的宽限与兜底：快照与扣款前不同即视为服务器已入账，
+// 长期未确认的派队/结算记录作废重试，避免探险功能被单条记录永久卡住。
+const SNAPSHOT_GRACE_MS = 15 * 1000;
+const PENDING_EXPIRE_MS = 10 * 60 * 1000;
 const rows = (config, name) => config?.tables?.[name]?.data ?? [];
 const now = client => Math.floor((Date.now() + (client.serverClockOffsetMs || 0)) / 1000);
 const num = (value, label, min = 0) => {
@@ -107,15 +111,26 @@ function pickTeam(config, stage, heroes, stages, session) {
 function reconcile(session, stages) {
   for (const [stageId, start] of session.starts) {
     const stage = stages.find(s => s.stageId === stageId);
-    if (!stage) continue;
-    if (stage.progress > start.progress) { session.starts.delete(stageId); continue; }
-    if (!idle(stage) && stage.expedition.endTime > start.oldEnd && sameHeroes(stage.expedition.heroIds, start.heroIds)) start.observed = true;
+    if (stage && stage.progress > start.progress) { session.starts.delete(stageId); continue; }
+    if (stage && !idle(stage) && stage.expedition.endTime > start.oldEnd && sameHeroes(stage.expedition.heroIds, start.heroIds)) {
+      // 服务器已确认队伍出发，材料扣款必然已入账，立即解除本地占用。
+      start.observed = true;
+      start.debits.clear();
+      continue;
+    }
+    if (!start.observed && Date.now() - start.createdAt > PENDING_EXPIRE_MS) session.starts.delete(stageId);
   }
   for (const [key, trip] of session.trips) {
     const stage = stages.find(s => s.stageId === trip.stageId);
     if (stage && stage.progress > trip.progress && (idle(stage) || tripKey(stage) !== key)) {
       trip.phase = 'claimed';
       session.starts.delete(trip.stageId);
+    } else if (trip.phase === 'claiming' && Date.now() - trip.createdAt > PENDING_EXPIRE_MS) {
+      // 领奖回包丢失：退回已结算状态，下轮直接重试领奖，不再卡住派队。
+      trip.phase = 'prepared';
+    } else if (trip.phase === 'completing' && Date.now() - trip.createdAt > PENDING_EXPIRE_MS) {
+      // 结算回包丢失：作废后下轮重新结算，服务器会拒绝重复结算，状态不会被破坏。
+      session.trips.delete(key);
     }
   }
 }
@@ -205,7 +220,7 @@ export async function serviceMuseum(client, protocol, config, {
         let trip = session.trips.get(key);
         if (!trip) {
           if (!allowed('museumCollect')) break;
-          trip = { stageId: stage.stageId, progress: stage.progress, phase: 'completing' };
+          trip = { stageId: stage.stageId, progress: stage.progress, phase: 'completing', createdAt: Date.now() };
           session.trips.set(key, trip);
           let result;
           try { result = await get('MuseumCompleteExplore', { stageId: stage.stageId }, 'museumCollect'); }
@@ -270,7 +285,9 @@ export async function serviceMuseum(client, protocol, config, {
         const held = new Map();
         for (const start of session.starts.values()) {
           for (const [id, debt] of start.debits ?? []) {
-            if ((reserved.stock.get(id) ?? 0) <= debt.after) start.debits.delete(id);
+            const observed = reserved.stock.get(id) ?? 0;
+            // 余额已扣到预期值以下，或快照与扣款前不同（过宽限后），均视为已入账。
+            if (observed <= debt.after || (Date.now() - debt.since > SNAPSHOT_GRACE_MS && observed !== debt.before)) start.debits.delete(id);
             else held.set(id, (held.get(id) ?? 0) + debt.count);
           }
         }
@@ -295,8 +312,10 @@ export async function serviceMuseum(client, protocol, config, {
           skip('museumExplore', '写入前探险队伍或英雄占用已变化，下一轮重新核对'); continue;
         }
         if (!allowed('museumExplore')) break;
-        const start = { heroIds: chosen, progress: current.progress, oldEnd: current.expedition?.endTime ?? 0, observed: false,
-          debits: new Map([...costs].map(([id, count]) => [id, { count, after: (reserved.stock.get(id) ?? 0) - (held.get(id) ?? 0) - count }])) };
+        const start = { heroIds: chosen, progress: current.progress, oldEnd: current.expedition?.endTime ?? 0, observed: false, createdAt: Date.now(),
+          debits: new Map([...costs].map(([id, count]) => [id, { count, since: Date.now(),
+            before: (reserved.stock.get(id) ?? 0) - (held.get(id) ?? 0),
+            after: (reserved.stock.get(id) ?? 0) - (held.get(id) ?? 0) - count }])) };
         const debit = beginOrderMaterialSpend(player, [...costs].map(([id, need]) => ({ id, need, have: reserved.stock.get(id) ?? 0 })), '博物馆探险');
         session.starts.set(current.stageId, start);
         let result;

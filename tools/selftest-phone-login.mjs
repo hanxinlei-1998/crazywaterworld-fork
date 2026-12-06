@@ -111,6 +111,55 @@ function fakeFetch({ business = null, ewan = () => ewanPayload } = {}) {
 }
 
 {
+  // 多账号：listSmsAccounts 只发 420012；completeSmsLogin 按序号/账号名选中并用对应令牌。
+  const multiAccounts = [
+    { userId: 1, userName: 'tester', multiAccountToken: 'token-a' },
+    { userId: 2, userName: 'tester2', multiAccountToken: 'token-b' },
+    { userId: 3, userName: 'tester3', multiAccountToken: 'token-c' },
+  ];
+  let usedToken = null;
+  const fetch = fakeFetch({ ewan: ({ url, fields }) => {
+    if (fields.get('protocol') === '420012') {
+      return { status: 200, userAccountStatus: 1, userAccount: multiAccounts, phone: account };
+    }
+    assert.equal(fields.get('protocol'), '420007');
+    usedToken = fields.get('multiAccountToken');
+    assert.equal(fields.get('validatecode'), '123456');
+    return ewanPayload;
+  } });
+  const client = createPhoneLogin({ fetchImpl: fetch.impl, now: () => fixedNow, device: testDevice });
+
+  const accounts = await client.listSmsAccounts(account, '123456');
+  assert.equal(fetch.calls.length, 1);
+  assert.equal(accounts.length, 3);
+
+  const byIndex = await client.completeSmsLogin(account, '123456', accounts, 2);
+  assert.equal(usedToken, 'token-b');
+  assert.equal(byIndex.selectedAccount.userName, 'tester2');
+  assert.equal(byIndex.accounts.length, 3);
+
+  const byNumber = await client.loginWithSms(account, '123456', { pick: 3 });
+  assert.equal(usedToken, 'token-c');
+  assert.equal(byNumber.selectedAccount.userName, 'tester3');
+
+  const byNumericString = await client.loginWithSms(account, '123456', { pick: '3' });
+  assert.equal(usedToken, 'token-c');
+  assert.equal(byNumericString.selectedAccount.userName, 'tester3');
+
+  const byName = await client.loginWithSms(account, '123456', { pick: 'tester2' });
+  assert.equal(usedToken, 'token-b');
+  assert.equal(byName.selectedAccount.userName, 'tester2');
+
+  const byDefault = await client.loginWithSms(account, '123456');
+  assert.equal(usedToken, 'token-a');
+  assert.equal(byDefault.selectedAccount.userName, 'tester');
+
+  await assert.rejects(() => client.loginWithSms(account, '123456', { pick: 4 }), /账号序号超出范围/);
+  await assert.rejects(() => client.loginWithSms(account, '123456', { pick: 'tester9' }), /没有找到账号/);
+  await assert.rejects(() => client.completeSmsLogin(account, '123456', [], 1), /账号列表为空/);
+}
+
+{
   const fetch = fakeFetch({ ewan: ({ url, fields }) => {
     assert.equal(url, PHONE_LOGIN.accountUrl);
     assert.equal(fields.get('protocol'), '100015');
